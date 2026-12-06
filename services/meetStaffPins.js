@@ -19,12 +19,13 @@ const { nowIso } = require('../utils/date');
 
 const PIN_LENGTH = 6;
 // Roles a director may hand out. Mirrors the meet's staff roles.
-const PIN_ROLES = ['meet_director', 'tabulator', 'referee', 'announcer'];
+const PIN_ROLES = ['meet_director', 'tabulator', 'referee', 'announcer', 'coach'];
 const PIN_ROLE_LABELS = {
   meet_director: 'Meet Director',
   tabulator: 'Tabulator',
   referee: 'Referee',
   announcer: 'Announcer',
+  coach: 'Coach',
 };
 
 function pinSecret() {
@@ -87,12 +88,14 @@ function isActive(row, at = new Date()) {
 
 /// Create a PIN for `name` in `role`. Returns the row plus the PLAINTEXT pin —
 /// the only moment it exists; callers must show it once and never store it.
-function createStaffPin(meet, { name, role, createdByUserId = '' } = {}) {
+function createStaffPin(meet, { name, role, team = '', createdByUserId = '' } = {}) {
   if (!meet) throw new Error('Meet not found.');
   const cleanName = String(name || '').trim().slice(0, 80);
   if (!cleanName) throw new Error('Enter the person\'s name.');
   const cleanRole = String(role || '').trim();
   if (!PIN_ROLES.includes(cleanRole)) throw new Error('Pick a valid staff role.');
+  const cleanTeam = String(team || '').trim().slice(0, 100);
+  if (cleanRole === 'coach' && !cleanTeam) throw new Error('Choose the coach team this PIN can access.');
 
   if (!Array.isArray(meet.staffPins)) meet.staffPins = [];
   const id = `mp_${crypto.randomBytes(6).toString('hex')}`;
@@ -101,6 +104,7 @@ function createStaffPin(meet, { name, role, createdByUserId = '' } = {}) {
     id,
     name: cleanName,
     role: cleanRole,
+    team: cleanRole === 'coach' ? cleanTeam : '',
     pinHash: hashPin(pin, id),
     createdAt: nowIso(),
     createdByUserId: String(createdByUserId || ''),
@@ -155,6 +159,7 @@ function staffPinsJson(meet, at = new Date()) {
     name: String(row.name || ''),
     role: String(row.role || ''),
     roleLabel: PIN_ROLE_LABELS[row.role] || 'Staff',
+    team: String(row.team || ''),
     createdAt: String(row.createdAt || ''),
     expiresAt: String(row.expiresAt || ''),
     lastUsedAt: String(row.lastUsedAt || ''),
@@ -177,6 +182,7 @@ function pinUserFor(meet, row) {
     meetPinMeetId: String(meet.id),
     meetPinRole: String(row.role),
     meetPinRowId: String(row.id),
+    team: String(row.team || ''),
   };
 }
 

@@ -6,7 +6,7 @@ const SG_READY = !!SG_KEY;
 async function sendEmail(to, subject, htmlBody, textBody) {
   if (!SG_READY) {
     console.log('[Email disabled] To:', to, 'Subject:', subject);
-    return;
+    return false;
   }
 
   try {
@@ -29,12 +29,15 @@ async function sendEmail(to, subject, htmlBody, textBody) {
 
     if (res.status === 202) {
       console.log('[Email sent]', to, subject);
+      return true;
     } else {
-      const d = await res.json();
+      const d = await res.json().catch(() => ({}));
       console.error('[Email error]', d);
+      return false;
     }
   } catch (err) {
     console.error('[Email exception]', err.message);
+    return false;
   }
 }
 

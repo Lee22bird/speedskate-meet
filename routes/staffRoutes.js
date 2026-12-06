@@ -94,7 +94,7 @@ module.exports = function createStaffRoutes(deps = {}) {
       bodyHtml: `
         <div class="page-header"><h1>Meet PIN Created</h1><div class="sub">${esc(meet.meetName || '')}</div></div>
         <div class="card" style="max-width:620px;border-left:5px solid var(--orange)">
-          <h2 style="margin-top:0">${esc(row.name)} — ${esc(PIN_ROLE_LABELS[row.role] || 'Staff')}</h2>
+          <h2 style="margin-top:0">${esc(row.name)} — ${esc(PIN_ROLE_LABELS[row.role] || 'Staff')}${row.team ? ` · ${esc(row.team)}` : ''}</h2>
           <div class="note" style="margin-bottom:12px">This PIN is shown once. Give it only to this person. They sign in at <strong>/meet-pin</strong> (pick this meet, enter the code).</div>
           <div style="font-size:46px;font-weight:900;letter-spacing:.18em;color:var(--navy);line-height:1">${esc(pin)}</div>
           <div class="action-row" style="margin-top:18px">
@@ -111,7 +111,12 @@ module.exports = function createStaffRoutes(deps = {}) {
       const meet = getMeetOr404(req.db, meetId);
       if (!meet) throw new Error('Meet not found.');
       if (!canManageMeetSettings(req.user, meet)) throw new Error('Only the meet owner or Super Admin can manage meet PINs.');
-      const { row, pin } = createStaffPin(meet, { name: req.body.name, role: req.body.role, createdByUserId: req.user.id });
+      if (String(req.body.role || '') === 'coach') {
+        const team = String(req.body.team || '').trim().toLowerCase();
+        const registeredTeams = new Set((meet.registrations || []).map(reg => String(reg.team || '').trim().toLowerCase()).filter(Boolean));
+        if (!team || !registeredTeams.has(team)) throw new Error('Choose a team registered for this meet.');
+      }
+      const { row, pin } = createStaffPin(meet, { name: req.body.name, role: req.body.role, team: req.body.team, createdByUserId: req.user.id });
       saveDb(req.db);
       return res.send(pinRevealPage(req, meet, row, pin));
     } catch (err) {

@@ -63,7 +63,7 @@ function doorsHtml(portalLink) {
   const doors = [
     { href: '/meets', icon: '📍', label: 'Skaters &amp; families', sub: 'Find a meet, register, follow it live' },
     { href: '/portal', icon: '📋', label: 'Coaches', sub: 'Roster, relays, and what races next' },
-    { href: portalLink, icon: '🏁', label: 'Meet directors', sub: 'Build races, run race day, post results' },
+    { href: '/create-meet', icon: '🏁', label: 'Create your meet', sub: 'Set it up, then come back with your PIN' },
   ];
   return `<div class="hm-doors">${doors.map(d => `
     <a class="hm-door" href="${d.href}">
@@ -87,7 +87,7 @@ function pitchHtml(upcoming, rinkCount) {
           <div class="hm-pitch-title">Running a meet this season?</div>
           <div class="hm-pitch-sub">Registration, race builders, block scheduling, check-in, live results and standings — built for inline speed skating, and it runs offline at the rink.</div>
         </div>
-        <a class="hm-btn hm-btn-orange" href="/submit-meet">Start a meet</a>
+        <a class="hm-btn hm-btn-orange" href="/create-meet">Start a meet</a>
       </div>
     </div>`;
 }

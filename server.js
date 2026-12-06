@@ -5,6 +5,10 @@ const crypto = require('crypto');
 const { sendSms, normalizePhone } = require('./services/sms');
 const { sendEmail, emailHtmlWrap } = require('./services/email');
 const {
+  OWNER_PIN_LENGTH, normalizeEmail, isValidEmail, generateOwnerPin,
+  findOwner, startOwnerChallenge, verifyOwnerChallenge, verifyOwnerPin,
+} = require('./services/meetOwnerAccess');
+const {
   generateBaseRacesForMeet,
   generateOpenRacesForMeet,
   generateQuadRacesForMeet,
@@ -373,10 +377,42 @@ function createMeetPinSession(db, meet, row) {
   return token;
 }
 
+function createMeetOwnerSession(db, meet, owner) {
+  const token = crypto.randomBytes(24).toString('hex');
+  db.sessions = (db.sessions || []).filter(s => !(s.meetOwner
+    && String(s.meetOwner.meetId) === String(meet.id)));
+  db.sessions.push({
+    token,
+    userId: null,
+    meetOwner: { meetId: String(meet.id), email: normalizeEmail(owner.email) },
+    createdAt: nowIso(),
+    expiresAt: new Date(Date.now() + MEET_PIN_SESSION_TTL_MS).toISOString(),
+  });
+  return token;
+}
+
 function getSessionUser(req) {
   const token=parseCookies(req)[SESSION_COOKIE]; if(!token) return null;
   const db=loadDb(); const sess=db.sessions.find(s=>s.token===token); if(!sess) return null;
   if(new Date(sess.expiresAt).getTime()<=Date.now()) return null;
+  if (sess.meetOwner) {
+    const meet = (db.meets || []).find(m => String(m.id) === String(sess.meetOwner.meetId));
+    const owner = findOwner(db, sess.meetOwner.email);
+    if (!meet || !owner || normalizeEmail(meet.ownerEmail) !== normalizeEmail(owner.email)) return null;
+    const user = {
+      id: `meetowner:${owner.email}`,
+      username: owner.email,
+      displayName: String(owner.name || owner.email),
+      name: String(owner.name || owner.email),
+      email: owner.email,
+      roles: [],
+      meetPinMeetId: String(meet.id),
+      meetPinRole: 'meet_director',
+      meetPinRowId: 'owner',
+      meetOwnerEmail: owner.email,
+    };
+    return { db, session: sess, token, user };
+  }
   // Meet-PIN sessions have no row in db.users — the identity is rebuilt from the
   // meet's staff-PIN row each request, so revoking a PIN takes effect instantly.
   if(sess.meetPin) {
@@ -432,6 +468,7 @@ const MEET_PIN_GRANTS = {
   tabulator: ['judge'],
   referee: ['judge'],
   announcer: ['announcer'],
+  coach: ['coach'],
 };
 
 function requireRole(...roles) {
@@ -500,6 +537,130 @@ app.get('/', (req, res) => {
     user: data?.user || null,
     bodyHtml: renderHomeView({ db, portalLink }),
   }));
+});
+
+// Organizer access uses one email-verified, reusable PIN per organizer. The
+// resulting session is still scoped to that organizer's own meet.
+function meetAccessPage({ email = '', error = '', pinStage = false, reset = false, known = false } = {}) {
+  const safeEmail = esc(normalizeEmail(email));
+  const existingOwner = pinStage && !!findOwner(loadDb(), email);
+  const message = error ? `<div class="bad" role="alert" style="margin-bottom:14px">${esc(error)}</div>` : '';
+  const emailForm = `
+    <form method="POST" action="/create-meet/access" class="stack">
+      <div><label>Email</label><input type="email" name="email" autocomplete="email" maxlength="254" value="${safeEmail}" required autofocus></div>
+      <button class="btn-orange" type="submit" style="width:100%">Continue</button>
+    </form>`;
+  const pinForm = `
+    <form method="POST" action="/create-meet/enter-pin" class="stack">
+      <input type="hidden" name="email" value="${safeEmail}">
+      <div><label>Meet PIN</label><input name="pin" inputmode="numeric" pattern="[0-9]{${OWNER_PIN_LENGTH}}" maxlength="${OWNER_PIN_LENGTH}" autocomplete="one-time-code" placeholder="${'•'.repeat(OWNER_PIN_LENGTH)}" required autofocus></div>
+      <button class="btn-orange" type="submit" style="width:100%">${reset ? 'Verify and Set New PIN' : 'Open My Meet'}</button>
+    </form>
+    <form method="POST" action="${existingOwner ? '/create-meet/recover' : '/create-meet/access'}" style="margin-top:12px"><input type="hidden" name="email" value="${safeEmail}"><button class="btn2" type="submit">${existingOwner ? 'Email me a new PIN' : 'Send a new PIN'}</button></form>`;
+  return pageShell({
+    title: 'Create Your Meet', user: null,
+    bodyHtml: `<div style="max-width:480px;margin:40px auto">
+      <div class="page-header"><h1>${pinStage ? 'Enter your meet PIN' : 'Create your meet'}</h1><div class="sub">${pinStage ? (known ? 'Enter the PIN you use for this meet.' : 'Your PIN was emailed to you. Use the same PIN when you come back.') : 'Enter your email to get a reusable PIN for your meet.'}</div></div>
+      ${message}<div class="card">${pinStage ? pinForm : emailForm}</div>
+      <div class="note" style="margin-top:12px">Your meet PIN is personal. Share separate role PINs with your tabulator, referee, and coaches after setup.</div>
+    </div>`,
+  });
+}
+
+function createMeetForOwner(db, owner) {
+  if (!Array.isArray(db.meets)) db.meets = [];
+  const user = {
+    id: `meet-owner:${normalizeEmail(owner.email)}`,
+    email: normalizeEmail(owner.email),
+    username: normalizeEmail(owner.email),
+    displayName: String(owner.name || owner.email),
+    roles: ['meet_director'],
+  };
+  const meet = defaultMeet(user);
+  meet.id = nextId(db.meets);
+  meet.meetName = 'New Meet';
+  meet.ownerEmail = normalizeEmail(owner.email);
+  applyMeetOwner(meet, user);
+  db.meets.push(meet);
+  return meet;
+}
+
+app.get('/create-meet', (req, res) => {
+  const session = getSessionUser(req);
+  if (session?.user?.meetOwnerEmail) return res.redirect(`/portal/meet/${encodeURIComponent(session.user.meetPinMeetId)}/builder`);
+  res.send(meetAccessPage({ email: req.query.email || '', error: req.query.error || '' }));
+});
+
+app.post('/create-meet/access', (req, res, next) => {
+  (async () => {
+    const db = loadDb();
+    const email = normalizeEmail(req.body.email);
+    if (!isValidEmail(email)) return res.send(meetAccessPage({ email, error: 'Enter a valid email address.' }));
+    if (findOwner(db, email)) return res.send(meetAccessPage({ email, pinStage: true, known: true }));
+
+    const pin = generateOwnerPin();
+    startOwnerChallenge(db, email, pin);
+    const sent = await sendEmail(email, 'Your SpeedSkateMeet PIN', emailHtmlWrap(`
+      <h2 style="color:#0F1F3D">Your meet PIN</h2>
+      <p>Use this PIN to open your meet. Keep it private; you can share separate role PINs with your staff.</p>
+      <p style="font-size:32px;font-weight:700;letter-spacing:6px;color:#0F1F3D">${esc(pin)}</p>
+      <p>This PIN expires in 15 minutes until you enter it to create your meet.</p>`),
+      `Your SpeedSkateMeet PIN is ${pin}. It expires in 15 minutes until used to create your meet.`);
+    if (!sent) return res.send(meetAccessPage({ email, error: 'We could not send email right now. Please try again in a moment.' }));
+    saveDb(db);
+    res.send(meetAccessPage({ email, pinStage: true }));
+  })().catch(err => {
+    if (String(req.body.email || '').trim()) {
+      const db = loadDb();
+      const email = normalizeEmail(req.body.email);
+      const pending = (db.meetOwnerChallenges || []).some(row => normalizeEmail(row.email) === email);
+      return res.send(meetAccessPage({ email, pinStage: pending, known: !!findOwner(db, email), error: err.message }));
+    }
+    next(err);
+  });
+});
+
+app.post('/create-meet/recover', (req, res, next) => {
+  (async () => {
+    const db = loadDb();
+    const email = normalizeEmail(req.body.email);
+    if (!isValidEmail(email) || !findOwner(db, email)) return res.send(meetAccessPage({ email, error: 'No meet account found for that email.' }));
+    const pin = generateOwnerPin();
+    startOwnerChallenge(db, email, pin, new Date(), { replaceExisting: true });
+    const sent = await sendEmail(email, 'Your new SpeedSkateMeet PIN', emailHtmlWrap(`
+      <h2 style="color:#0F1F3D">Your new meet PIN</h2>
+      <p>Enter this PIN on the open sign-in screen. It replaces your old PIN after you verify it.</p>
+      <p style="font-size:32px;font-weight:700;letter-spacing:6px;color:#0F1F3D">${esc(pin)}</p>
+      <p>This PIN expires in 15 minutes.</p>`), `Your new SpeedSkateMeet PIN is ${pin}. It expires in 15 minutes.`);
+    if (!sent) return res.send(meetAccessPage({ email, pinStage: true, error: 'We could not send email right now. Please try again in a moment.' }));
+    saveDb(db);
+    res.send(meetAccessPage({ email, pinStage: true, reset: true }));
+  })().catch(err => res.send(meetAccessPage({ email: req.body.email, pinStage: true, known: true, error: err.message })));
+});
+
+app.post('/create-meet/enter-pin', (req, res) => {
+  const db = loadDb();
+  const email = normalizeEmail(req.body.email);
+  if (!isValidEmail(email)) return res.send(meetAccessPage({ email, error: 'Enter a valid email address.' }));
+  const owner = findOwner(db, email);
+  const hasPendingChallenge = (db.meetOwnerChallenges || []).some(row => normalizeEmail(row.email) === email);
+  const result = hasPendingChallenge
+    ? verifyOwnerChallenge(db, email, req.body.pin)
+    : verifyOwnerPin(db, email, req.body.pin);
+  if (!result.ok) {
+    saveDb(db);
+    return res.send(meetAccessPage({ email, pinStage: true, reset: hasPendingChallenge && !!owner, error: result.reason }));
+  }
+  const verifiedOwner = result.owner;
+  const ownedMeet = (db.meets || []).filter(meet => normalizeEmail(meet.ownerEmail) === email)
+    .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')))[0];
+  const meet = ownedMeet || createMeetForOwner(db, verifiedOwner);
+  meet.ownerEmail = email;
+  verifiedOwner.name = verifiedOwner.name || email;
+  const token = createMeetOwnerSession(db, meet, verifiedOwner);
+  saveDb(db);
+  setCookie(res, SESSION_COOKIE, token, Math.floor(MEET_PIN_SESSION_TTL_MS / 1000));
+  res.redirect(`/portal/meet/${encodeURIComponent(meet.id)}/builder`);
 });
 
 // ── Submit a Meet (public) ────────────────────────────────────────────────────
@@ -1616,7 +1777,7 @@ app.post('/meet-pin', (req, res) => {
   saveDb(db);
   setCookie(res, SESSION_COOKIE, token, Math.floor(MEET_PIN_SESSION_TTL_MS / 1000));
   // Land them where their role actually works.
-  const dest = row.role === 'announcer' ? 'announcer' : row.role === 'referee' ? 'live' : 'judges';
+  const dest = row.role === 'announcer' ? 'announcer' : row.role === 'referee' ? 'live' : row.role === 'coach' ? 'coach' : 'judges';
   return res.redirect(`/portal/meet/${encodeURIComponent(meet.id)}/race-day/${dest}`);
 });
 
