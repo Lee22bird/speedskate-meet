@@ -15,30 +15,16 @@ function isValidEmail(value) {
   return email.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 }
 
-function pinSecret() {
-  const configured =
-    process.env.SSM_MEET_OWNER_PIN_SECRET ||
-    process.env.SSM_DESKTOP_PIN_SECRET ||
-    process.env.SSM_SSO_SECRET ||
-    process.env.SSO_SHARED_SECRET;
-  if (!configured && process.env.NODE_ENV === 'production') {
-    throw new Error('Configure SSM_MEET_OWNER_PIN_SECRET before enabling meet PIN access.');
-  }
-  return String(configured || 'ssm-meet-owner-pin-local-dev-secret');
-}
-
 function generateOwnerPin() {
   return String(crypto.randomInt(0, 10 ** OWNER_PIN_LENGTH)).padStart(OWNER_PIN_LENGTH, '0');
 }
 
-function hashOwnerPin(pin, email) {
+function hashOwnerPin(pin, email, salt) {
   const normalized = String(pin || '').replace(/\D/g, '');
   if (!new RegExp(`^\\d{${OWNER_PIN_LENGTH}}$`).test(normalized)) {
     throw new Error(`Meet PIN must be ${OWNER_PIN_LENGTH} digits.`);
   }
-  return crypto.createHmac('sha256', pinSecret())
-    .update(`${normalizeEmail(email)}:${normalized}`)
-    .digest('hex');
+  return crypto.pbkdf2Sync(normalized, `${normalizeEmail(email)}:${String(salt || '')}`, 250000, 32, 'sha256').toString('hex');
 }
 
 function safeEqualHex(left, right) {
@@ -47,8 +33,8 @@ function safeEqualHex(left, right) {
   return a.length > 0 && a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-function pinMatches(pin, email, expectedHash) {
-  try { return safeEqualHex(hashOwnerPin(pin, email), expectedHash); }
+function pinMatches(pin, email, salt, expectedHash) {
+  try { return safeEqualHex(hashOwnerPin(pin, email, salt), expectedHash); }
   catch (_) { return false; }
 }
 
@@ -75,11 +61,13 @@ function startOwnerChallenge(db, email, pin, at = new Date(), { replaceExisting 
   const challenge = {
     id: `moc_${crypto.randomBytes(12).toString('hex')}`,
     email: key,
-    pinHash: hashOwnerPin(pin, key),
+    pinSalt: crypto.randomBytes(16).toString('hex'),
+    pinHash: '',
     attempts: 0,
     createdAt: at.toISOString(),
     expiresAt: new Date(at.getTime() + CHALLENGE_TTL_MS).toISOString(),
   };
+  challenge.pinHash = hashOwnerPin(pin, key, challenge.pinSalt);
   db.meetOwnerChallenges.push(challenge);
   return challenge;
 }
@@ -95,13 +83,14 @@ function verifyOwnerChallenge(db, email, pin, at = new Date()) {
   if (Number(challenge.attempts || 0) >= MAX_ATTEMPTS) {
     return { ok: false, reason: 'Too many attempts. Request a new PIN.' };
   }
-  const matches = pinMatches(pin, key, challenge.pinHash);
+  const matches = pinMatches(pin, key, challenge.pinSalt, challenge.pinHash);
   challenge.attempts = Number(challenge.attempts || 0) + 1;
   if (!matches) return { ok: false, reason: 'That PIN is not correct.' };
   db.meetOwnerChallenges = db.meetOwnerChallenges.filter(row => row !== challenge);
   let owner = findOwner(db, key);
   if (owner) {
     owner.pinHash = challenge.pinHash;
+    owner.pinSalt = challenge.pinSalt;
     owner.failedAttempts = 0;
     owner.lockedUntil = '';
     owner.updatedAt = nowIso();
@@ -111,6 +100,7 @@ function verifyOwnerChallenge(db, email, pin, at = new Date()) {
     owner = {
       email: key,
       pinHash: challenge.pinHash,
+      pinSalt: challenge.pinSalt,
       failedAttempts: 0,
       lockedUntil: '',
       createdAt: nowIso(),
@@ -128,7 +118,7 @@ function verifyOwnerPin(db, email, pin, at = new Date()) {
   if (Number.isFinite(lockedUntil) && lockedUntil > at.getTime()) {
     return { ok: false, reason: 'Too many attempts. Try again later.' };
   }
-  const matches = pinMatches(pin, owner.email, owner.pinHash);
+  const matches = pinMatches(pin, owner.email, owner.pinSalt, owner.pinHash);
   if (!matches) {
     owner.failedAttempts = Number(owner.failedAttempts || 0) + 1;
     if (owner.failedAttempts >= MAX_ATTEMPTS) {

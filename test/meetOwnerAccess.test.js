@@ -21,7 +21,8 @@ test('normalizes and validates organizer email addresses', () => {
 test('owner PINs are fixed-length and stored only as email-bound hashes', () => {
   const pin = generateOwnerPin();
   assert.match(pin, new RegExp(`^\\d{${OWNER_PIN_LENGTH}}$`));
-  assert.notEqual(hashOwnerPin(pin, 'a@example.com'), hashOwnerPin(pin, 'b@example.com'));
+  assert.notEqual(hashOwnerPin(pin, 'a@example.com', 'salt'), hashOwnerPin(pin, 'b@example.com', 'salt'));
+  assert.notEqual(hashOwnerPin(pin, 'a@example.com', 'salt-one'), hashOwnerPin(pin, 'a@example.com', 'salt-two'));
 });
 
 test('email challenge creates an account only after the correct PIN', () => {
