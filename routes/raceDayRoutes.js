@@ -1943,10 +1943,33 @@ router.post('/portal/meet/:meetId/race-day/judges/save', requireRole('judge','me
 
   const existingLaneEntries = Array.isArray(race.laneEntries) ? [...race.laneEntries] : [];
   const laneCount=(race.isOpenRace||isOpenDivision(race.division)||race.isRelayRace)?Math.max(existingLaneEntries.length,1):Math.max(existingLaneEntries.length,Number(meet.lanes)||4,1);
+  let submittedPaceOrder = null;
+  if (race.rollingStartFinal) {
+    const paceFields = Array.from({ length: laneCount }, (_, index) => `paceOrder_${index + 1}`);
+    const submittedPaceFields = paceFields.filter(field => Object.prototype.hasOwnProperty.call(req.body, field));
+    if (submittedPaceFields.length) {
+      const paceOrder = paceFields.map(field => Number(req.body[field]));
+      const validOrder = submittedPaceFields.length === laneCount &&
+        paceOrder.every(value => Number.isInteger(value) && value >= 1 && value <= laneCount) &&
+        new Set(paceOrder).size === laneCount;
+      if (!validOrder) {
+        return wantsJson
+          ? res.status(400).json({ ok: false, error: 'Pace-lap order must assign each skater a unique position.' })
+          : res.status(400).send('Pace-lap order must assign each skater a unique position.');
+      }
+      submittedPaceOrder = paceOrder;
+    }
+  }
   race.laneEntries=[];
   for(let i=1;i<=laneCount;i++) {
     const existing=existingLaneEntries.find(x=>Number(x.lane)===i)||{};
     race.laneEntries.push(laneResultFromBody(existing, i, req.body, req.user, meet.registrations || []));
+  }
+  if (submittedPaceOrder) {
+    race.laneEntries = race.laneEntries
+      .map((entry, index) => ({ entry, order: submittedPaceOrder[index] }))
+      .sort((a, b) => a.order - b.order)
+      .map(({ entry }, index) => ({ ...entry, lane: index + 1 }));
   }
   race.resultsMode=String(req.body.resultsMode||'places')==='times'?'times':'places';
   race.notes=String(req.body.notes||''); race.status=req.body.action==='close'?'closed':'open';

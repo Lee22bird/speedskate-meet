@@ -122,10 +122,14 @@ test('judge screen offers rolling-start setup on heat one and explains the activ
   startRollingFinal(meet, firstHeat.id);
   const finalRace = meet.races.find(race => race.id === 'f1');
   const active = renderJudgeBoard({
-    meet, current: finalRace, currentLanes: [], user: {}, raceStatusOptionsHtml: () => '',
+    meet, current: finalRace, currentLanes: finalRace.laneEntries, user: {}, raceStatusOptionsHtml: () => '',
     dqMetadataFields: () => '', dqDialogHtml: () => '', mergeGroupMembers: () => null,
   });
-  assert.match(active, /randomized pace-lap order/);
+  assert.match(active, /card-draw pace-lap order/);
+  assert.match(active, /This is the final for this distance; closing does not advance qualifiers/);
+  assert.match(active, /name="paceOrder_1"/);
+  assert.match(active, /name="place_1"/);
+  assert.match(active, /Move pace-lap position 2 earlier/);
   assert.match(active, /Undo setup/);
 });
 
@@ -158,4 +162,89 @@ test('rolling-start endpoint updates schedule and current race without advancing
   assert.equal(saves, 1);
   assert.equal(meet.currentRaceId, 'f1');
   assert.deepEqual(orderedRaces(meet).map(race => race.id), ['f1', 'other']);
+});
+
+test('closing a rolling-start final saves one shared 1–6 order without qualifier advancement', () => {
+  const meet = meetFixture();
+  meet.id = 1;
+  const h1 = meet.races.find(race => race.id === 'h1');
+  const h2 = meet.races.find(race => race.id === 'h2');
+  h1.laneEntries.push(
+    { lane: 3, registrationId: 5, helmetNumber: '5', skaterName: 'Skater 5', team: 'Team United' },
+    { lane: 4, registrationId: 7, helmetNumber: '7', skaterName: 'Skater 7', team: 'Team United' },
+  );
+  h2.laneEntries.push(
+    { lane: 3, registrationId: 6, helmetNumber: '6', skaterName: 'Skater 6', team: 'Team United' },
+    { lane: 4, registrationId: 8, helmetNumber: '8', skaterName: 'Skater 8', team: 'Team United' },
+  );
+  const meetRegistrations = [1, 2, 3, 4, 5, 6, 7, 8].map(id => ({ id, name: `Skater ${id}` }));
+  meet.registrations = meetRegistrations;
+  startRollingFinal(meet, 'h1');
+
+  const router = createRaceDayRoutes({
+    requireRole: () => (req, res, next) => next(), pageShell: value => value, saveDb: () => {},
+    renderBlockBuilderView: () => '', resultsSectionHtml: () => '', announcerBoxHtml: () => '', meetTabs: () => '',
+  });
+  const layer = router.stack.find(item => item.route?.path === '/portal/meet/:meetId/race-day/judges/save' && item.route.methods.post);
+  const handler = layer.route.stack[layer.route.stack.length - 1].handle;
+  const finalRace = meet.races.find(race => race.id === 'f1');
+  const initialOrder = finalRace.laneEntries.map(entry => entry.registrationId);
+  const reorderBody = { raceId: 'f1', action: 'save', resultsMode: 'places' };
+  for (let lane = 1; lane <= 8; lane += 1) {
+    reorderBody[`paceOrder_${lane}`] = lane === 1 ? '2' : lane === 2 ? '1' : String(lane);
+    reorderBody[`place_${lane}`] = '';
+    reorderBody[`status_${lane}`] = '';
+  }
+  const response = {
+    statusCode: 200, body: null,
+    status(code) { this.statusCode = code; return this; },
+    send(value) { this.body = value; return this; },
+    json(value) { this.body = value; return this; },
+    redirect(value) { this.body = value; return this; },
+  };
+
+  const beforeInvalidSave = JSON.stringify(finalRace.laneEntries);
+  const invalidOrderBody = { raceId: 'f1', action: 'save', helmetNumber_1: 'CHANGED' };
+  for (let lane = 1; lane <= 8; lane += 1) {
+    invalidOrderBody[`paceOrder_${lane}`] = lane === 2 ? '1' : String(lane);
+    invalidOrderBody[`place_${lane}`] = '';
+    invalidOrderBody[`status_${lane}`] = '';
+  }
+  handler({
+    params: { meetId: '1' }, db: { meets: [meet] }, body: invalidOrderBody,
+    user: { id: 1, roles: ['super_admin'] }, get: () => 'application/json', is: () => false,
+  }, response);
+  assert.equal(response.statusCode, 400);
+  assert.equal(JSON.stringify(finalRace.laneEntries), beforeInvalidSave,
+    'an invalid pace order must be rejected without partially changing the race');
+
+  handler({
+    params: { meetId: '1' }, db: { meets: [meet] }, body: reorderBody,
+    user: { id: 1, roles: ['super_admin'] }, get: () => 'application/json', is: () => false,
+  }, response);
+
+  assert.equal(response.body.ok, true);
+  assert.equal(finalRace.status, 'open');
+  assert.deepEqual(finalRace.laneEntries.slice(0, 2).map(entry => entry.registrationId), [initialOrder[1], initialOrder[0]]);
+  assert.deepEqual(finalRace.laneEntries.map(entry => entry.place), Array(8).fill(''),
+    'changing pace-lap assignments must not write finish places');
+
+  const closeBody = { raceId: 'f1', action: 'close', resultsMode: 'places' };
+  for (let lane = 1; lane <= 8; lane += 1) {
+    closeBody[`paceOrder_${lane}`] = String(lane);
+    closeBody[`place_${lane}`] = lane <= 6 ? String(lane) : '';
+    closeBody[`status_${lane}`] = '';
+  }
+  handler({
+    params: { meetId: '1' }, db: { meets: [meet] }, body: closeBody,
+    user: { id: 1, roles: ['super_admin'] }, get: () => 'application/json', is: () => false,
+  }, response);
+
+  assert.equal(response.body.ok, true);
+  assert.equal(finalRace.status, 'closed');
+  assert.deepEqual(finalRace.laneEntries.map(entry => entry.place), ['1', '2', '3', '4', '5', '6', '', '']);
+  assert.equal(scoreRaceByStandardPoints(finalRace).length, 4);
+  assert.equal(meet.currentRaceId, 'other');
+  assert.equal(meet.races.filter(race => race.stage === 'semi').length, 0);
+  assert.equal(meet.races.filter(race => race.groupId === 'elementary_girls' && race.stage === 'final').length, 1);
 });

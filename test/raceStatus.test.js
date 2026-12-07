@@ -106,6 +106,63 @@ test('DQ entries do not advance from qualifying heats', () => {
   assert.deepEqual(final.laneEntries.slice(0, 3).map(entry => entry.registrationId), [2, 3, 4]);
 });
 
+test('Save stores heat results without closing the heat or advancing qualifiers', () => {
+  const heatOne = advancementRace({
+    id: 'h1', heatNumber: 1,
+    laneEntries: [1, 2, 3].map(id => ({ lane: id, registrationId: id, skaterName: `Skater ${id}`, place: '' })),
+  });
+  const heatTwo = advancementRace({
+    id: 'h2', heatNumber: 2,
+    laneEntries: [4, 5, 6].map(id => ({ lane: id - 3, registrationId: id, skaterName: `Skater ${id}`, place: '' })),
+  });
+  const final = advancementRace({ id: 'f1', stage: 'final', heatNumber: 0, isFinal: true, laneEntries: [] });
+  const meet = { id: 1, ownerUserId: 9, lanes: 3, currentRaceId: 'h1', races: [heatOne, heatTwo, final], blocks: [], registrations: [] };
+  const handler = routeHandler(testRouter(), 'post', '/portal/meet/:meetId/race-day/judges/save');
+  const response = responseRecorder();
+  handler({
+    params: { meetId: '1' }, db: { meets: [meet] },
+    user: { id: 9, roles: ['super_admin'] },
+    body: {
+      raceId: 'h1', action: 'save', resultsMode: 'places',
+      skaterName_1: 'Skater 1', place_1: '1', status_1: '',
+      skaterName_2: 'Skater 2', place_2: '2', status_2: '',
+      skaterName_3: 'Skater 3', place_3: '3', status_3: '',
+    },
+    get: () => 'application/json', is: () => false,
+  }, response);
+
+  assert.equal(response.body.ok, true);
+  assert.equal(heatOne.status, 'open');
+  assert.deepEqual(heatOne.laneEntries.map(entry => entry.place), ['1', '2', '3']);
+  assert.deepEqual(final.laneEntries, []);
+  assert.equal(meet.currentRaceId, 'h1');
+});
+
+test('borrowed helmet cover is saved on the race entry, not the registered skater', () => {
+  const registration = { id: 1, name: 'Registered Skater', helmetNumber: '701', team: 'Team United' };
+  const race = advancementRace({
+    id: 'r1', stage: 'final', isFinal: true,
+    laneEntries: [{ lane: 1, registrationId: 1, helmetNumber: '701', skaterName: registration.name, team: registration.team }],
+  });
+  const meet = { id: 1, ownerUserId: 9, lanes: 1, races: [race], registrations: [registration], blocks: [] };
+  const handler = routeHandler(testRouter(), 'post', '/portal/meet/:meetId/race-day/judges/save');
+  const response = responseRecorder();
+  handler({
+    params: { meetId: '1' }, db: { meets: [meet] },
+    user: { id: 9, roles: ['super_admin'] },
+    body: {
+      raceId: 'r1', action: 'save', resultsMode: 'places',
+      registrationId_1: '1', helmetNumber_1: '88', skaterName_1: 'Registered Skater',
+      team_1: 'Team United', place_1: '', status_1: '',
+    },
+    get: () => 'application/json', is: () => false,
+  }, response);
+
+  assert.equal(response.body.ok, true);
+  assert.equal(race.laneEntries[0].helmetNumber, '88');
+  assert.equal(registration.helmetNumber, '701');
+});
+
 test('closing a manually rearranged heat advances its saved skaters into the final', () => {
   const registrations = [1, 2, 3, 4, 5, 6].map(id => ({
     id, name: `Registered ${id}`, helmetNumber: String(100 + id), team: 'Team United',

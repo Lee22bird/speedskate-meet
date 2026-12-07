@@ -39,9 +39,18 @@ function renderJudgeBoard({
   }
 
   const isRelay = !!current.isRelayRace;
+  const isRollingFinal = !!current.rollingStartFinal;
+  const isHeat = String(current.stage || '').toLowerCase() === 'heat';
   const kind = isRelay ? 'RELAY'
     : String(current.stage || '') === 'final' ? 'FINAL'
     : 'QUALIFYING';
+  const actionGuidance = isRelay
+    ? 'Save keeps this race open. Close finalizes it and moves to the next scheduled race.'
+    : isRollingFinal
+      ? 'Enter one shared finish order through 6th. This is the final for this distance; closing does not advance qualifiers. Only places 1–4 score. Save keeps it open; Close finalizes and moves to the next race.'
+      : isHeat
+        ? 'Enter the finish order. The top three from each heat advance after both heats are closed. Save keeps this heat open; Close finalizes it and moves to the next race.'
+        : 'Enter places 1–4 only; leave the remaining place fields blank. Save keeps the race open; Close finalizes it and moves to the next race.';
 
   const mergePartners = currentMerged
     ? (mergeGroupMembers(meet, current) || [])
@@ -66,7 +75,7 @@ function renderJudgeBoard({
       <button class="rd-btn rd-btn-save" type="submit" name="action" value="start">Set up rolling final</button>
     </form>` : current.rollingStartFinal ? `
     <div class="rd-rolling-start is-active">
-      <div><strong>Rolling-start final</strong><span>Lane numbers are randomized pace-lap order. Enter one shared finish order; only places 1–4 score.</span></div>
+      <div><strong>Rolling-start final</strong><span>Use the arrows to match card-draw pace-lap order. This is separate from finish places; enter one shared finish order, with places 1–4 scoring.</span></div>
       ${current.rollingStartBackup && current.status !== 'closed' ? `<form method="POST" action="/portal/meet/${esc(meet.id)}/race-day/judges/rolling-start" onsubmit="return confirm('Undo this setup? No saved results will be kept.')"><input type="hidden" name="raceId" value="${esc(current.id)}" /><button class="rd-btn rd-btn-save" type="submit" name="action" value="undo">Undo setup</button></form>` : ''}
     </div>` : '';
 
@@ -89,9 +98,12 @@ function renderJudgeBoard({
       return `<option value="${esc(id)}" data-name="${esc(skater.name || '')}" data-helmet="${esc(skater.helmetNumber || '')}" data-team="${esc(skater.team || '')}" ${id === String(l.registrationId || '') ? 'selected' : ''}>${esc(label || `Skater ${id}`)}</option>`;
     }).join('');
     return `
-      <div class="rd-row" data-lane="${esc(l.lane)}">
-        <div class="rd-lane">${esc(l.lane)}</div>
-        <div>${isRelay ? '<span class="rd-relay-dash">—</span>' : `<input class="rd-helmet rd-helmet-input" name="helmetNumber_${esc(l.lane)}" value="${esc(l.helmetNumber || '')}" autocomplete="off" aria-label="Lane ${esc(l.lane)} helmet number" />`}</div>
+      <div class="rd-row${isRollingFinal ? ' rd-rolling-order' : ''}" data-lane="${esc(l.lane)}">
+        <div class="rd-lane${isRollingFinal ? ' rd-start-slot' : ''}">
+          <span class="rd-start-number">${esc(l.lane)}</span>
+          ${isRollingFinal && current.status !== 'closed' ? `<span class="rd-pace-controls"><button type="button" class="rd-pace-move" data-direction="-1" aria-label="Move pace-lap position ${esc(l.lane)} earlier" title="Move earlier" ${Number(l.lane) === 1 ? 'disabled' : ''}>↑</button><button type="button" class="rd-pace-move" data-direction="1" aria-label="Move pace-lap position ${esc(l.lane)} later" title="Move later" ${Number(l.lane) === currentLanes.length ? 'disabled' : ''}>↓</button></span><input type="hidden" class="rd-pace-order" name="paceOrder_${esc(l.lane)}" value="${esc(l.lane)}" />` : ''}
+        </div>
+        <div>${isRelay ? '<span class="rd-relay-dash">—</span>' : `<input class="rd-helmet rd-helmet-input" name="helmetNumber_${esc(l.lane)}" value="${esc(l.helmetNumber || '')}" autocomplete="off" aria-label="Lane ${esc(l.lane)} race helmet number" title="Race-specific helmet cover; registered number is unchanged" />`}</div>
         <div class="rd-skater">
           ${!isRelay && skaterAvatarHtml ? skaterAvatarHtml(l, reg, 'small') : ''}
           <div class="rd-skater-fields">
@@ -152,8 +164,8 @@ function renderJudgeBoard({
         </div>` : ''}
 
         <div class="rd-table">
-          <div class="rd-thead">
-            <div>Lane</div><div>${isRelay ? '' : 'Helm'}</div><div>${isRelay ? 'Relay team' : 'Skater'}</div><div>${isRelay ? 'Club' : 'Team'}</div>
+          <div class="rd-thead${isRollingFinal ? ' rd-rolling-order' : ''}">
+            <div>${isRollingFinal ? 'Pace order' : 'Lane'}</div><div>${isRelay ? '' : 'Race #'}</div><div>${isRelay ? 'Relay team' : 'Skater'}</div><div>${isRelay ? 'Club' : 'Team'}</div>
             <div>Place</div><div>Time</div><div>Rec</div><div>Status / DQ</div>
           </div>
           ${laneRows}
@@ -165,7 +177,7 @@ function renderJudgeBoard({
         </div>
 
         <div class="rd-actions">
-          <span class="rd-actions-note">${isRelay ? 'Relays place by team — one row per team entry. Legs are listed below for reference. ' : ''}Save keeps these entries and results. Close Race advances; for two heats, the top three from each closed heat fill the final.</span>
+          <span class="rd-actions-note">${isRelay ? 'Relays place by team — one row per team entry. Legs are listed below for reference. ' : ''}${actionGuidance}</span>
           <button class="rd-btn rd-btn-save" type="submit" name="action" value="save">Save</button>
           <button class="rd-btn rd-btn-close" type="submit" name="action" value="close">Close race &amp; advance →</button>
         </div>
@@ -243,10 +255,16 @@ function renderJudgeBoard({
         text-transform:uppercase;color:rgba(255,255,255,.68);}
       .rd-row{padding:10px 13px;border-radius:13px;
         background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.09);}
+      .rd-thead.rd-rolling-order,.rd-row.rd-rolling-order{grid-template-columns:82px 52px minmax(0,1.5fr) minmax(0,1.2fr) 84px 96px 62px 210px;}
       .rd-row.is-placed{background:rgba(16,185,129,.08);border-color:rgba(16,185,129,.30);}
       .rd-lane{display:flex;align-items:center;justify-content:center;width:34px;height:34px;
         border-radius:10px;background:rgba(255,255,255,.08);color:rgba(255,255,255,.75);
         font-size:15px;font-weight:800;}
+      .rd-lane.rd-start-slot{width:auto;height:auto;min-height:34px;justify-content:flex-start;gap:4px;background:transparent;}
+      .rd-start-number{display:flex;align-items:center;justify-content:center;width:27px;height:34px;flex:0 0 27px;border-radius:9px;background:rgba(255,255,255,.08);}
+      .rd-pace-controls{display:flex;gap:3px;}
+      .rd-pace-move{width:22px;height:28px;padding:0;border:1px solid rgba(255,255,255,.18);border-radius:6px;background:#203452;color:#fff;font:700 14px Arial,sans-serif;cursor:pointer;}
+      .rd-pace-move:disabled{opacity:.35;cursor:default;}
       .rd-helmet{display:flex;align-items:center;justify-content:center;width:46px;height:40px;
         border-radius:10px;background:#13213a;border:1px solid rgba(255,255,255,.16);
         color:#fff;font-size:19px;font-weight:800;}
@@ -306,6 +324,7 @@ function renderJudgeBoard({
       @media(max-width:1100px){
         .rd-thead{display:none;}
         .rd-row{grid-template-columns:44px 52px minmax(0,1fr);grid-auto-rows:min-content;row-gap:9px;}
+        .rd-row.rd-rolling-order{grid-template-columns:82px 52px minmax(0,1fr);}
         .rd-row > div:nth-child(4){grid-column:1 / -1;}
         .rd-row > div:nth-child(5),.rd-row > div:nth-child(6),
         .rd-row > div:nth-child(7){grid-column:span 1;}
@@ -316,6 +335,35 @@ function renderJudgeBoard({
 
     <script>
       (function(){
+        var paceRows=Array.prototype.slice.call(document.querySelectorAll('.rd-row.rd-rolling-order'));
+        function syncPaceRows(){
+          paceRows.forEach(function(row,index){
+            var number=row.querySelector('.rd-start-number');
+            var order=row.querySelector('.rd-pace-order');
+            var up=row.querySelector('.rd-pace-move[data-direction="-1"]');
+            var down=row.querySelector('.rd-pace-move[data-direction="1"]');
+            if(number) number.textContent=String(index+1);
+            if(order) order.value=String(index+1);
+            if(up){up.disabled=index===0;up.setAttribute('aria-label','Move pace-lap position '+(index+1)+' earlier');}
+            if(down){down.disabled=index===paceRows.length-1;down.setAttribute('aria-label','Move pace-lap position '+(index+1)+' later');}
+          });
+        }
+        paceRows.forEach(function(row){
+          row.querySelectorAll('.rd-pace-move').forEach(function(button){
+            button.addEventListener('click',function(){
+              var index=paceRows.indexOf(row);
+              var target=index+Number(button.dataset.direction||0);
+              if(target<0||target>=paceRows.length)return;
+              var sibling=paceRows[target];
+              if(target<index) row.parentNode.insertBefore(row,sibling);
+              else row.parentNode.insertBefore(sibling,row);
+              paceRows=Array.prototype.slice.call(document.querySelectorAll('.rd-row.rd-rolling-order'));
+              syncPaceRows();
+            });
+          });
+        });
+        if(paceRows.length) syncPaceRows();
+
         document.querySelectorAll('.rd-row').forEach(function(row){
           var picker=row.querySelector('.rd-skater-picker');
           if(!picker)return;
