@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { defaultMeet, applyDivisionScheme } = require('../services/meetHelpers');
+const { defaultMeet, applyDivisionScheme, hasRelayEvents } = require('../services/meetHelpers');
 const createRegistrationRoutes = require('../routes/registrationRoutes');
 
 test('October dev import honors MSSL challenge-up entries for Elementary Girls Elite', () => {
@@ -68,10 +68,19 @@ test('October dev import honors MSSL challenge-up entries for Elementary Girls E
   for (const race of meet.races.filter(race => race.stage === 'heat')) {
     assert.ok(scheduledGroupIds.includes(race.groupId), `${race.groupId} should not have heats`);
   }
+  assert.equal(meet.races.filter(race => race.isRelayRace).length, 0,
+    'the October roster import should omit unused relay races');
+  assert.equal(hasRelayEvents(meet), false,
+    'the October roster import should not leave relay signup enabled');
   for (const reg of meet.registrations.filter(reg => reg.options.novice)) {
-    assert.ok((reg.options.importedEliteGroupIds || []).every(groupId =>
-      groupId === String(reg.originalDivisionGroupId)
-    ), `${reg.name} should not be imported into an elite challenge-up group`);
+    assert.equal(reg.options.challengeUp, false, `${reg.name} should not retain Challenge Up`);
+    assert.equal(reg.options.elite, true, `${reg.name} should also enter their age-group Elite race`);
+    assert.deepEqual(reg.options.importedEliteGroupIds, [String(reg.originalDivisionGroupId)],
+      `${reg.name} should only be imported into their own-age Elite group`);
+    if (meet.groups.find(group => String(group.id) === String(reg.originalDivisionGroupId))?.divisions?.novice?.enabled) {
+      assert.ok(reg.options.importedNoviceGroupIds.includes(String(reg.originalDivisionGroupId)),
+        `${reg.name} should enter their own-age Novice group`);
+    }
   }
   for (const [groupId, schedule] of Object.entries(scheduledHeats)) {
     for (const distance of schedule.distances) {
@@ -84,6 +93,8 @@ test('October dev import honors MSSL challenge-up entries for Elementary Girls E
         `${groupId} ${distance} should match the published heat lists`);
     }
   }
+  assert.equal(meet.races.filter(race => race.stage === 'heat').length, 24,
+    'only the four scheduled divisions should have two heats at each of three distances');
 
   const elementaryHeats = meet.races.filter(race =>
     race.groupId === 'elementary_girls' &&

@@ -142,6 +142,8 @@ function october26ChallengeOptions(row, sourceOptions, baseGroup, meet) {
   const isNovice = !!sourceOptions.novice || entries.some(entry => entry.novice);
   const noviceGroupIds = [...new Set(entries.filter(entry => entry.novice && entry.code === baseGroupCode)
     .map(entry => october26GroupForEntry(meet.groups, entry.code, row.gender, age)?.id).filter(Boolean).map(String))];
+  if (isNovice && baseGroup?.divisions?.novice?.enabled && baseGroup.id &&
+      !noviceGroupIds.includes(String(baseGroup.id))) noviceGroupIds.push(String(baseGroup.id));
   const eliteEntries = entries.filter(entry => !entry.novice).filter(entry =>
     !isNovice || entry.code === baseGroupCode
   );
@@ -149,6 +151,7 @@ function october26ChallengeOptions(row, sourceOptions, baseGroup, meet) {
     .map(entry => october26GroupForEntry(meet.groups, entry.code, row.gender, age)?.id).filter(Boolean).map(String))];
   const scheduledGroups = october26ScheduledGroups(row.name);
   const baseGroupId = String(baseGroup?.id || '');
+  if (isNovice && baseGroupId) eliteGroupIds.push(baseGroupId);
   if (isNovice) {
     for (const groupId of Object.keys(scheduledGroups)) {
       if (groupId !== baseGroupId) delete scheduledGroups[groupId];
@@ -157,7 +160,8 @@ function october26ChallengeOptions(row, sourceOptions, baseGroup, meet) {
   const scheduledGroupIds = new Set(Object.keys(OCTOBER_26_ELITE_SCHEDULE));
   const exactEliteGroupIds = eliteGroupIds.filter(groupId => !scheduledGroupIds.has(groupId));
   for (const groupId of Object.keys(scheduledGroups)) exactEliteGroupIds.push(groupId);
-  const hasEliteEntry = eliteEntries.length > 0 || Object.keys(scheduledGroups).length > 0;
+  const hasEliteEntry = eliteEntries.length > 0 || Object.keys(scheduledGroups).length > 0 ||
+    (isNovice && !!baseGroupId);
   const challengesUpByAge = !isNovice && exactEliteGroupIds.some(groupId => groupId !== baseGroupId);
   const quadEntry = String((row.entries || [])[0] || '').trim().toUpperCase().match(/^([A-Z]{2})$/);
   const quadGroup = quadEntry
@@ -685,6 +689,9 @@ function importNationalsRoster(meet, { replace = true, checkedIn = true, paid = 
 
 function importOctober26Roster(meet, { replace = true, checkedIn = false, paid = false } = {}) {
   meet.automaticHeatGroupIds = [...MSSL_SEASON_OPENER_HEAT_GROUP_IDS];
+  meet.relayEnabled = false;
+  meet.relayTemplates = normalizeRelayTemplates(meet.relayTemplates || [], relayRulesetForMeet(meet))
+    .map(template => ({ ...template, enabled: false }));
   const previousBlocks = JSON.parse(JSON.stringify(meet.blocks || []));
   const previousRaces = JSON.parse(JSON.stringify(meet.races || []));
   if (replace) meet.registrations = [];
@@ -951,8 +958,6 @@ router.get('/portal/meet/:meetId/registered', requireRole('meet_director'), (req
     bodyHtml:renderRegisteredView({ meet, isSuperAdmin: hasRole(req.user,'super_admin'), query:req.query || {}, sslSubmissionSummary: sslSubmissionSummaryForMeet(req.db, meet) })
   }));
 });
-
-
 
 router.get('/portal/meet/:meetId/registered/add', requireRole('meet_director'), (req, res) => {
   const meet=getMeetOr404(req.db,req.params.meetId);
